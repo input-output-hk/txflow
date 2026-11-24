@@ -1486,7 +1486,7 @@ pub(crate) fn change_address(text: &str, network: Network) -> Result<Address> {
 }
 
 /// `blake2b256:<hex>` over the protocol parameters used.
-fn pparams_hash(pp: &ProtocolParams) -> String {
+pub(crate) fn pparams_hash(pp: &ProtocolParams) -> String {
     let mut hasher = Hasher::<256>::new();
     for value in [
         pp.min_fee_a,

@@ -15,6 +15,9 @@ pub enum Error {
     /// A transaction could not be built (insufficient value, too large, ...).
     #[error("materialise: {0}")]
     Materialise(String),
+    /// Submitting or observing failed (`fund`, `replay`).
+    #[error("replay: {0}")]
+    Replay(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     /// A file could not be parsed.

@@ -11,7 +11,7 @@ use txflow::error::{in_file, on_file, read_file, Error, Result};
 use txflow::limits::Limits;
 use txflow::network::Network;
 use txflow::spec::ExperimentSpec;
-use txflow::{expand, materialise};
+use txflow::{expand, materialise, replay};
 
 #[derive(Parser)]
 #[command(name = "txflow", about = "Declarative transaction-flow experiments")]
@@ -82,6 +82,87 @@ enum Command {
         slots: u32,
         #[arg(long, value_enum, default_value_t = NetworkArg::Testnet)]
         network: NetworkArg,
+    },
+    /// Submit the manifest's funding transactions to a node (N2C) and wait
+    /// until they are on chain. Funding already on chain is not sent again.
+    Fund {
+        spec: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+        /// A fresh chain context: refused if its era or protocol parameters
+        /// differ from the manifest's.
+        #[arg(long)]
+        context: PathBuf,
+        /// The node's socket.
+        #[arg(long)]
+        socket: PathBuf,
+        /// Write events (JSON lines) here instead of stdout.
+        #[arg(long)]
+        events: Option<PathBuf>,
+        /// Give up if funding is not on chain within this long.
+        #[arg(long, default_value = "20m")]
+        timeout: String,
+        /// How long to wait for the node's reply to one submission.
+        #[arg(long, default_value = "120s")]
+        reply_timeout: String,
+        /// Look for the funding on chain this often.
+        #[arg(long, default_value = "5s")]
+        poll: String,
+        /// Refuse to start above this mempool fill (0 to 1).
+        #[arg(long, default_value_t = 0.9)]
+        max_mempool_fill: f64,
+        #[arg(long)]
+        allow_full_mempool: bool,
+    },
+    /// Release the spec's schedule to a node over N2C LocalTxSubmission,
+    /// observe inclusion, and give each transaction an outcome
+    /// (`specs/replay-n2c.md`).
+    Replay {
+        spec: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+        /// A fresh chain context: refused if its era or protocol parameters
+        /// differ from the manifest's.
+        #[arg(long)]
+        context: PathBuf,
+        /// The node's socket; every send goes there, whatever its target.
+        #[arg(long)]
+        socket: PathBuf,
+        /// Resolve relay targets against a network file.
+        #[arg(long)]
+        network: Option<PathBuf>,
+        /// Submitting connections (1 to 7); one more observes. At most 8
+        /// connections to a node in total.
+        #[arg(long, default_value_t = 4)]
+        connections: usize,
+        /// Write events (JSON lines) here instead of stdout.
+        #[arg(long)]
+        events: Option<PathBuf>,
+        /// Write each transaction's outcome here (JSON).
+        #[arg(long)]
+        results: Option<PathBuf>,
+        /// How long to wait for the node's reply to one submission; then the
+        /// transaction is unknown and the connection is reopened.
+        #[arg(long, default_value = "120s")]
+        reply_timeout: String,
+        /// Retry rejections for missing inputs that a pending transaction
+        /// will create, for up to this long (off by default).
+        #[arg(long)]
+        retry_missing_inputs: Option<String>,
+        #[arg(long, default_value = "10s")]
+        retry_every: String,
+        /// Observe the chain and the mempool this often.
+        #[arg(long, default_value = "5s")]
+        poll: String,
+        /// Watch for inclusion this long after the last submission (default:
+        /// the schedule's `observe_for`, else 10m).
+        #[arg(long)]
+        observe_for: Option<String>,
+        /// Refuse to start above this mempool fill (0 to 1).
+        #[arg(long, default_value_t = 0.9)]
+        max_mempool_fill: f64,
+        #[arg(long)]
+        allow_full_mempool: bool,
     },
     /// Write the run key (owner of every source and experiment output) as a
     /// cardano-cli signing key, to recover leftover funds with other tools.
@@ -205,6 +286,123 @@ fn run(cli: Cli) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&out)?);
             Ok(())
         }
+        Command::Fund {
+            spec,
+            manifest,
+            context,
+            socket,
+            events,
+            timeout,
+            reply_timeout,
+            poll,
+            max_mempool_fill,
+            allow_full_mempool,
+        } => {
+            let (_, _, run) = load_run(&spec, &manifest, &context)?;
+            let opts = replay::Options {
+                socket,
+                connections: 1,
+                reply_timeout: duration_arg("reply-timeout", &reply_timeout)?,
+                retry_missing_inputs: None,
+                retry_every: std::time::Duration::from_secs(10),
+                poll: duration_arg("poll", &poll)?,
+                observe_for: std::time::Duration::ZERO,
+                max_mempool_fill,
+                allow_full_mempool,
+                skip_descendants_of_rejected: false,
+            };
+            let timeout = duration_arg("timeout", &timeout)?;
+            let log = events_out(events.as_deref())?;
+            let report = runtime()?
+                .block_on(replay::fund(run, opts, timeout, log))
+                .map_err(Error::Replay)?;
+            summarize(&report);
+            Ok(())
+        }
+        Command::Replay {
+            spec,
+            manifest,
+            context,
+            socket,
+            network,
+            connections,
+            events,
+            results,
+            reply_timeout,
+            retry_missing_inputs,
+            retry_every,
+            poll,
+            observe_for,
+            max_mempool_fill,
+            allow_full_mempool,
+        } => {
+            let (spec_doc, ir, run) = load_run(&spec, &manifest, &context)?;
+            let network = match network {
+                Some(path) => {
+                    Some(Network::from_text(&read_file(&path)?).map_err(|e| in_file(&path, e))?)
+                }
+                None => None,
+            };
+            let schedule = spec_doc
+                .schedule
+                .clone()
+                .ok_or_else(|| Error::Replay(format!("{} has no schedule", spec.display())))?;
+            let plan = txflow::schedule::plan(&schedule, &spec_doc, &ir, network.as_ref())?;
+            let mut sends = Vec::with_capacity(plan.sends.len());
+            for send in &plan.sends {
+                if send.via != txflow::schedule::Via::N2c {
+                    return Err(Error::Replay(format!(
+                        "`{}` is released via {}; replay supports n2c only so far",
+                        send.tx,
+                        send.via.as_str()
+                    )));
+                }
+                let ix = run.graph.by_name(&send.tx).ok_or_else(|| {
+                    Error::Replay(format!(
+                        "`{}` is scheduled but not in the manifest",
+                        send.tx
+                    ))
+                })?;
+                sends.push((ix, send.at_ms));
+            }
+            let options = schedule.options.as_ref();
+            let observe_for = match observe_for
+                .as_deref()
+                .or(options.and_then(|o| o.observe_for.as_deref()))
+            {
+                Some(text) => duration_arg("observe-for", text)?,
+                None => std::time::Duration::from_secs(600),
+            };
+            let opts = replay::Options {
+                socket,
+                connections,
+                reply_timeout: duration_arg("reply-timeout", &reply_timeout)?,
+                retry_missing_inputs: retry_missing_inputs
+                    .as_deref()
+                    .map(|t| duration_arg("retry-missing-inputs", t))
+                    .transpose()?,
+                retry_every: duration_arg("retry-every", &retry_every)?,
+                poll: duration_arg("poll", &poll)?,
+                observe_for,
+                max_mempool_fill,
+                allow_full_mempool,
+                skip_descendants_of_rejected: options
+                    .and_then(|o| o.skip_descendants_of_rejected)
+                    .unwrap_or(false),
+            };
+            let log = events_out(events.as_deref())?;
+            let report = runtime()?
+                .block_on(replay::replay(run, sends, opts, log))
+                .map_err(Error::Replay)?;
+            if let Some(path) = results {
+                write(Some(&path), |w| {
+                    serde_json::to_writer_pretty(&mut *w, &report.results)?;
+                    Ok(w.write_all(b"\n")?)
+                })?;
+            }
+            summarize(&report);
+            Ok(())
+        }
         Command::RunKey {
             spec,
             context,
@@ -223,6 +421,63 @@ fn run(cli: Cli) -> Result<()> {
             write_secret(&output, &serde_json::to_string_pretty(&envelope)?)
         }
     }
+}
+
+/// The spec, the manifest built from it (checked against the spec's IR
+/// hash) and a fresh context (FR-022).
+fn load_run(
+    spec: &Path,
+    manifest: &Path,
+    context: &Path,
+) -> Result<(ExperimentSpec, txflow::ir::Ir, replay::Run)> {
+    let spec_doc = load_spec(spec)?;
+    let ir = expand::expand(&spec_doc)?;
+    let view: replay::state::ManifestView =
+        serde_json::from_str(&read_file(manifest)?).map_err(|e| in_file(manifest, e.into()))?;
+    let ir_hash = txflow::derive::ir_hash(&ir)?;
+    if view.ir_hash != ir_hash {
+        return Err(Error::Replay(format!(
+            "{} was not materialised from {} (IR hash {} there, {ir_hash} here)",
+            manifest.display(),
+            spec.display(),
+            view.ir_hash
+        )));
+    }
+    let context = ChainContext::load(context)?;
+    replay::check_context(&view, &context).map_err(Error::Replay)?;
+    Ok((spec_doc, ir, replay::Run::new(view).map_err(Error::Replay)?))
+}
+
+fn duration_arg(flag: &str, text: &str) -> Result<std::time::Duration> {
+    txflow::schedule::duration(text)
+        .map(std::time::Duration::from_millis)
+        .map_err(|e| Error::Replay(format!("--{flag}: {e}")))
+}
+
+fn events_out(path: Option<&Path>) -> Result<replay::events::EventLog> {
+    let out: Box<dyn Write + Send> = match path {
+        Some(path) => Box::new(std::io::BufWriter::new(
+            std::fs::File::create(path).map_err(on_file(path))?,
+        )),
+        None => Box::new(std::io::stdout()),
+    };
+    Ok(replay::events::EventLog::new(out))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?)
+}
+
+fn summarize(report: &replay::Report) {
+    let counts: Vec<String> = report
+        .counts
+        .iter()
+        .map(|(k, v)| format!("{v} {k}"))
+        .collect();
+    eprintln!("txflow: {}", counts.join(", "));
 }
 
 fn load_spec(path: &Path) -> Result<ExperimentSpec> {

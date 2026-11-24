@@ -114,6 +114,23 @@ against a node you can reach, or through a [relay bridge](docs/bridge.md)'s
 transaction and when; the manifest keeps each one's `name` and `labels` to
 match them.
 
+Or let `txflow` submit, over node-to-client (N2C) to a node's socket
+([design](specs/replay-n2c.md)):
+
+```sh
+txflow fund   big.yaml --manifest manifest.json --context fresh-context.yaml --socket node.socket
+txflow replay big.yaml --manifest manifest.json --context fresh-context.yaml --socket node.socket \
+  --events events.jsonl --results results.json
+```
+
+`fund` sends the funding transactions and waits until they are on chain.
+`replay` releases each send at its offset (every `via: n2c` send goes to the
+one socket), records the node's verdict and each inclusion as JSON lines,
+and gives every transaction an outcome. It keeps at most 8 connections to
+the node (`--connections`, default 4, plus one that observes) and refuses to
+start while the node's mempool is over 90% full. Both refuse a context whose
+era or protocol parameters changed since `materialise`.
+
 **With an LLM.** An LLM agent that can run commands in a checkout can write
 and drive these specs. `txflow catalogue`, `txflow limits <file>` and
 `txflow network <file>` print Markdown written for a person or a model

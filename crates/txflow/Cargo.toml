@@ -17,6 +17,9 @@ pallas-crypto = "=1.4.0"
 pallas-primitives = "=1.4.0"
 pallas-codec = "=1.4.0"
 pallas-addresses = "=1.4.0"
+# fund and replay: N2C mini-protocols, the same Pallas pin as the builder.
+pallas-network = "=1.4.0"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
