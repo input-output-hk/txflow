@@ -44,6 +44,23 @@ txflow replay SPEC --manifest M --context C --socket PATH [--network FILE]
   send whose transport is `n2n` is refused before anything is submitted.
 - `--events` defaults to stdout; `--results` writes the outcome table (JSON) at the end.
 
+```
+txflow mempool --socket PATH --magic N [--every 2s] [--for DURATION]
+               [--manifest M]... [--size BYTES]... [-o FILE]
+```
+
+`mempool` watches a node's mempool over one connection, for checking the load before a
+run and for logging it during one. Each poll writes a tab-separated line: UTC
+milliseconds, capacity, bytes, transaction count (`GetSizes`). `--for` defaults to one
+sample. With `--manifest` or `--size` it also takes a census of the same snapshot
+(`NextTx` until the snapshot ends): per class, transactions and bytes, where the
+classes are ours (a manifest's `tx_id`s), each exact `--size`, and other. Class bytes
+are the transactions' own CBOR; the node's size counts 4 more bytes per transaction
+(Musashi, `rc-2026w45`: 204 bytes for one 200-byte transaction). A census
+costs one round trip per mempool transaction per poll. At the end it prints the
+distinct transactions seen per class and the commonest sizes among the others. A
+failed poll is reported and the connection reopened at the next one.
+
 ## Load on the node
 
 A node serves many clients; replay must not be the one that overwhelms it.
@@ -159,7 +176,7 @@ Common fields: `t_ms`, `event`, and for transaction events `tx` (symbolic name) 
 
 Pallas 1.4.0 knows eras up to Conway (6); the Leios prototype is Dijkstra (7). The
 N2C stack (multiplexer, handshake, LocalTxSubmission, LocalStateQuery and
-LocalTxMonitor framing) works unchanged (N2C version 23 negotiated); four messages are
+LocalTxMonitor framing) works unchanged (N2C version 23 negotiated); these messages are
 encoded here instead:
 
 - the submitted transaction: `EraTx(7, bytes)`;
@@ -168,17 +185,20 @@ encoded here instead:
   `rc-2026w45`; any other shape is `other`);
 - `GetUTxOByTxIn`: `[0, [0, [7, [15, #6.258([txin...])]]]]`, reply `[utxo-map]`;
 - `HasTx`: the era-wrapped id `[7, txid]` (Pallas's own encoding gets the connection
-  dropped), and `GetSizes` (`[9]`, reply `[10, [capacity, size, count]]`).
+  dropped), `GetSizes` (`[9]`, reply `[10, [capacity, size, count]]`), and `NextTx`
+  (`[5]`, reply `[6, [era, #6.24(bytes .cbor tx)]]`, or `[6]` at the snapshot's end).
 
 ## Code
 
-- `crates/txflow/src/replay/` (`n2c.rs` connections and codecs, `observe.rs`,
-  `submit.rs`, `events.rs`, `mod.rs` orchestration), and two subcommands in `main.rs`.
+- `crates/txflow/src/replay/` (`n2c.rs` connections and codecs, `state.rs` the
+  manifest graph and per-transaction state, `events.rs` the event log, `mod.rs`
+  submission, observation and orchestration, `mempool.rs` the `mempool` command), and
+  three subcommands in `main.rs`.
 - New dependencies, in the `txflow` crate only (not `txflow-core`, so the WebAssembly
   build is unaffected): `pallas-network = "=1.4.0"` (the same Pallas pin) and `tokio`.
 - Tests: codecs against fixtures captured from Musashi; affinity, retry and outcome
-  rules as pure functions; an end-to-end test against a node only when
-  `TXFLOW_TEST_SOCKET` is set.
+  rules as pure functions. There is no automated end-to-end test against a node; the
+  runs on Musashi below are the end-to-end checks.
 
 ## First test (Musashi, 2026-11-24)
 

@@ -164,6 +164,34 @@ enum Command {
         #[arg(long)]
         allow_full_mempool: bool,
     },
+    /// Watch a node's mempool over one N2C connection: one tab-separated
+    /// line per poll with its capacity, bytes and transaction count, and
+    /// optionally a census of its transactions by class.
+    Mempool {
+        /// The node's socket.
+        #[arg(long)]
+        socket: PathBuf,
+        /// Network magic for the handshake.
+        #[arg(long)]
+        magic: u64,
+        /// Poll this often.
+        #[arg(long, default_value = "2s")]
+        every: String,
+        /// Keep polling this long (default: one sample).
+        #[arg(long = "for", default_value = "0s")]
+        duration: String,
+        /// Take a census: count the transactions of these manifests as ours
+        /// (repeatable). One round trip per mempool transaction per poll.
+        #[arg(long)]
+        manifest: Vec<PathBuf>,
+        /// Take a census and count transactions of exactly this many bytes
+        /// as their own class (repeatable).
+        #[arg(long = "size")]
+        sizes: Vec<u64>,
+        /// Write the lines here instead of stdout.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Write the run key (owner of every source and experiment output) as a
     /// cardano-cli signing key, to recover leftover funds with other tools.
     RunKey {
@@ -401,6 +429,67 @@ fn run(cli: Cli) -> Result<()> {
                 })?;
             }
             summarize(&report);
+            Ok(())
+        }
+        Command::Mempool {
+            socket,
+            magic,
+            every,
+            duration,
+            manifest,
+            sizes,
+            output,
+        } => {
+            let census = if manifest.is_empty() && sizes.is_empty() {
+                None
+            } else {
+                let mut ours = std::collections::HashSet::new();
+                for path in &manifest {
+                    let doc: serde_json::Value = serde_json::from_str(&read_file(path)?)
+                        .map_err(|e| in_file(path, e.into()))?;
+                    let txs = doc["txs"].as_array().ok_or_else(|| {
+                        Error::Mempool(format!("{} has no `txs`", path.display()))
+                    })?;
+                    for tx in txs {
+                        let id = tx["tx_id"].as_str().ok_or_else(|| {
+                            Error::Mempool(format!("{}: a tx has no `tx_id`", path.display()))
+                        })?;
+                        ours.insert(replay::n2c::tx_id_bytes(id).map_err(Error::Mempool)?);
+                    }
+                }
+                Some(replay::mempool::Census { ours, sizes })
+            };
+            let opts = replay::mempool::WatchOptions {
+                socket,
+                magic,
+                every: duration_arg("every", &every)?,
+                duration: duration_arg("for", &duration)?,
+                census,
+            };
+            let mut out: Box<dyn Write> = match &output {
+                Some(path) => Box::new(std::io::BufWriter::new(
+                    std::fs::File::create(path).map_err(on_file(path))?,
+                )),
+                None => Box::new(std::io::stdout()),
+            };
+            let summary = runtime()?
+                .block_on(replay::mempool::watch(opts, &mut *out))
+                .map_err(Error::Mempool)?;
+            for (class, n, bytes) in &summary.classes {
+                eprintln!("txflow: distinct {class}: {n} txs, {bytes} bytes");
+            }
+            if !summary.other_sizes.is_empty() {
+                let common: Vec<String> = summary
+                    .other_sizes
+                    .iter()
+                    .take(10)
+                    .map(|(len, n)| format!("{len} B x{n}"))
+                    .collect();
+                eprintln!("txflow: commonest other sizes: {}", common.join(", "));
+            }
+            if summary.polls == summary.failed_polls {
+                return Err(Error::Mempool("no poll succeeded".to_string()));
+            }
             Ok(())
         }
         Command::RunKey {

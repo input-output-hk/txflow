@@ -140,6 +140,29 @@ impl Conn {
         }
     }
 
+    /// One snapshot of the mempool: its sizes and every transaction in it, as
+    /// era and CBOR (LocalTxMonitor `NextTx` until the snapshot is
+    /// exhausted). One round trip per transaction.
+    pub async fn mempool_txs(&mut self) -> Result<(MempoolSizes, Vec<(u16, Vec<u8>)>), String> {
+        self.monitor_acquire().await?;
+        self.monitor_send(&Monitor::GetSizes).await?;
+        let sizes = match self.monitor_recv().await? {
+            Monitor::ReplySizes(s) => s,
+            other => return Err(format!("unexpected mempool reply {other:?}")),
+        };
+        let mut txs = Vec::new();
+        loop {
+            self.monitor_send(&Monitor::NextTx).await?;
+            match self.monitor_recv().await? {
+                Monitor::ReplyNextTx(Some(tx)) => txs.push(tx),
+                Monitor::ReplyNextTx(None) => break,
+                other => return Err(format!("unexpected mempool reply {other:?}")),
+            }
+        }
+        self.monitor_send(&Monitor::Release).await?;
+        Ok((sizes, txs))
+    }
+
     async fn monitor_acquire(&mut self) -> Result<(), String> {
         self.monitor_send(&Monitor::Acquire).await?;
         match self.monitor_recv().await? {
@@ -395,6 +418,22 @@ pub fn utxo_reply_keys(raw: &[u8]) -> Result<BTreeSet<TxIn>, String> {
     Ok(keys)
 }
 
+/// A transaction's id: the hash of its body, the first element of its CBOR.
+pub fn tx_id_of(cbor: &[u8]) -> Result<[u8; 32], String> {
+    let mut d = Decoder::new(cbor);
+    let body = (|| {
+        d.array()?;
+        let start = d.position();
+        d.skip()?;
+        Ok::<_, decode::Error>(start..d.position())
+    })()
+    .map_err(|e| format!("transaction CBOR: {e}"))?;
+    let hash = pallas_crypto::hash::Hasher::<256>::hash(&cbor[body]);
+    let mut id = [0u8; 32];
+    id.copy_from_slice(hash.as_ref());
+    Ok(id)
+}
+
 /// Mempool capacity and contents (LocalTxMonitor `GetSizes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MempoolSizes {
@@ -424,6 +463,9 @@ enum Monitor {
     ReplyHasTx(bool),
     GetSizes,
     ReplySizes(MempoolSizes),
+    NextTx,
+    /// `[era, #6.24(bytes .cbor tx)]`, or nothing at the snapshot's end.
+    ReplyNextTx(Option<(u16, Vec<u8>)>),
 }
 
 impl minicbor::Encode<()> for Monitor {
@@ -447,7 +489,13 @@ impl minicbor::Encode<()> for Monitor {
             Monitor::GetSizes => {
                 e.array(1)?.u16(9)?;
             }
-            Monitor::Acquired | Monitor::ReplyHasTx(_) | Monitor::ReplySizes(_) => {
+            Monitor::NextTx => {
+                e.array(1)?.u16(5)?;
+            }
+            Monitor::Acquired
+            | Monitor::ReplyHasTx(_)
+            | Monitor::ReplySizes(_)
+            | Monitor::ReplyNextTx(_) => {
                 return Err(encode::Error::message("a reply is never sent"));
             }
         }
@@ -457,8 +505,19 @@ impl minicbor::Encode<()> for Monitor {
 
 impl<'b> minicbor::Decode<'b, ()> for Monitor {
     fn decode(d: &mut Decoder<'b>, _: &mut ()) -> Result<Self, decode::Error> {
-        d.array()?;
+        let len = d.array()?;
         match d.u16()? {
+            6 => {
+                if len == Some(1) {
+                    return Ok(Monitor::ReplyNextTx(None));
+                }
+                d.array()?;
+                let era = d.u16()?;
+                if d.tag()?.as_u64() != 24 {
+                    return Err(decode::Error::message("mempool tx not tagged 24"));
+                }
+                Ok(Monitor::ReplyNextTx(Some((era, d.bytes()?.to_vec()))))
+            }
             2 => {
                 d.u64()?;
                 Ok(Monitor::Acquired)
@@ -580,5 +639,26 @@ mod tests {
             (s.capacity_bytes, s.size_bytes, s.txs),
             (4_177_920, 123_120, 314)
         );
+        let mut e = Encoder::new(Vec::new());
+        e.encode(Monitor::NextTx).unwrap();
+        assert_eq!(e.into_writer(), [0x81, 0x05]);
+        let end: Monitor = minicbor::decode(&[0x81, 0x06]).unwrap();
+        assert!(matches!(end, Monitor::ReplyNextTx(None)));
+        // [6, [7, 24(h'8400a0f5f6')]]
+        let one: Monitor =
+            minicbor::decode(&hex::decode("82068207d818458400a0f5f6").unwrap()).unwrap();
+        let Monitor::ReplyNextTx(Some((era, tx))) = one else {
+            panic!("not a transaction")
+        };
+        assert_eq!((era, tx), (7, vec![0x84, 0x00, 0xa0, 0xf5, 0xf6]));
+    }
+
+    #[test]
+    fn tx_id_hashes_the_body() {
+        // [{}, {}, true, null]: the body is the empty map `a0`.
+        let id = tx_id_of(&[0x84, 0xa0, 0xa0, 0xf5, 0xf6]).unwrap();
+        let expected = pallas_crypto::hash::Hasher::<256>::hash(&[0xa0]);
+        assert_eq!(&id[..], expected.as_ref());
+        assert!(tx_id_of(&[0x01]).is_err());
     }
 }

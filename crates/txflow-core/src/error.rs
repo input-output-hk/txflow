@@ -18,6 +18,9 @@ pub enum Error {
     /// Submitting or observing failed (`fund`, `replay`).
     #[error("replay: {0}")]
     Replay(String),
+    /// Watching a node's mempool failed (`mempool`).
+    #[error("mempool: {0}")]
+    Mempool(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     /// A file could not be parsed.

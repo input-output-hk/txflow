@@ -7,6 +7,7 @@
 //! connections are opened one at a time through a [`Gate`].
 
 pub mod events;
+pub mod mempool;
 pub mod n2c;
 pub mod state;
 

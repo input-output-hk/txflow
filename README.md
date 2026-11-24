@@ -131,6 +131,15 @@ the node (`--connections`, default 4, plus one that observes) and refuses to
 start while the node's mempool is over 90% full. Both refuse a context whose
 era or protocol parameters changed since `materialise`.
 
+```sh
+txflow mempool --socket node.socket --magic 164 --every 5s --for 1h \
+  --manifest manifest.json --size 1300 -o mempool.tsv
+```
+
+`mempool` logs the node's mempool capacity, bytes and transaction count, one
+line per poll (one sample by default). With `--manifest` or `--size` it also
+counts the mempool's transactions as ours, of each given size, or other.
+
 **With an LLM.** An LLM agent that can run commands in a checkout can write
 and drive these specs. `txflow catalogue`, `txflow limits <file>` and
 `txflow network <file>` print Markdown written for a person or a model
