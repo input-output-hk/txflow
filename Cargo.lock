@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "txflow"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "hex",
@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "txflow-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake2",
  "hex",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "txflow-wasm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "serde_yaml",
