@@ -58,8 +58,9 @@ classes are ours (a manifest's `tx_id`s), each exact `--size`, and other. Class 
 are the transactions' own CBOR; the node's size counts 4 more bytes per transaction
 (Musashi, `rc-2026w45`: 204 bytes for one 200-byte transaction). A census
 costs one round trip per mempool transaction per poll. At the end it prints the
-distinct transactions seen per class and the commonest sizes among the others. A
-failed poll is reported and the connection reopened at the next one.
+distinct transactions seen per class and the commonest sizes among the others; it
+remembers at most 1,000,000 distinct transactions, and past that says the totals are
+lower bounds. A failed poll is reported and the connection reopened at the next one.
 
 ## Load on the node
 

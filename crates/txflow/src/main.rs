@@ -491,6 +491,13 @@ fn run(cli: Cli) -> Result<()> {
             for (class, n, bytes) in &summary.classes {
                 eprintln!("txflow: distinct {class}: {n} txs, {bytes} bytes");
             }
+            if summary.distinct_capped {
+                eprintln!(
+                    "txflow: more than {} distinct transactions seen; the distinct totals are \
+                     lower bounds",
+                    replay::mempool::MAX_DISTINCT
+                );
+            }
             if !summary.other_sizes.is_empty() {
                 let common: Vec<String> = summary
                     .other_sizes

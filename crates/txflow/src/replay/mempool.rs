@@ -64,7 +64,14 @@ pub struct Summary {
     pub classes: Vec<(String, u64, u64)>,
     /// Sizes of distinct "other" transactions, most common first.
     pub other_sizes: Vec<(u64, u64)>,
+    /// The distinct set reached `MAX_DISTINCT`: later new transactions were
+    /// counted per poll but not in the totals, which are then lower bounds.
+    pub distinct_capped: bool,
 }
+
+/// Distinct transactions remembered over a watch (about 50 bytes each), so
+/// that a long `--for` under heavy load cannot grow without bound.
+pub const MAX_DISTINCT: usize = 1_000_000;
 
 /// Poll until `duration` has passed, writing one line per poll to `out`.
 /// A failed poll is reported on stderr and the connection reopened at the
@@ -112,7 +119,11 @@ pub async fn watch(opts: WatchOptions, out: &mut dyn Write) -> Result<Summary, S
                             let class = census.class_of(&id, len);
                             counts[class].0 += 1;
                             counts[class].1 += len;
-                            seen.insert(id, (class, len));
+                            if seen.len() < MAX_DISTINCT || seen.contains_key(&id) {
+                                seen.insert(id, (class, len));
+                            } else {
+                                summary.distinct_capped = true;
+                            }
                         }
                         for (n, bytes) in counts {
                             row.push(n.to_string());
