@@ -85,7 +85,8 @@ A node serves many clients; replay must not be the one that overwhelms it.
   reaches that slot, then takes that instant as time 0, so validity windows that count
   from the start hold. The tip moves only with blocks, so time 0 can fall up to one
   block interval after the start slot's wall-clock time (10 slots in the first Musashi
-  test). Without `slots.start`, time 0 is when replay is ready to send.
+  test). Without `slots.start`, time 0 is when replay is ready to send. If the tip is
+  already past the start slot, replay warns and records how far in `late_slots`.
 - Every event carries `t_ms`, milliseconds since time 0 from a monotonic clock
   (negative before time 0). The first event, `start`, records the wall-clock time
   (UTC) and the tip slot at time 0 (FR-020).
@@ -114,6 +115,10 @@ A node serves many clients; replay must not be the one that overwhelms it.
   observer resolves the transaction: in the mempool (`HasTx`) or on chain counts as
   accepted. A transaction the observer finds in neither is sent again, once per
   confirmed absence; replay never resends an unknown transaction blindly.
+- **A repeated send** of one transaction (a later `every` wave, or a second release)
+  is submitted again; the node rejects the copy as a duplicate. Once the node has
+  accepted any copy, or while another copy awaits its reply, such a failure is
+  logged (`duplicate: true`) and leaves the transaction's status as it was.
 - **Rejections are final by default**: txflow submits descendants of rejected
   transactions on purpose (spec, Edge Cases). With the schedule option
   `skip_descendants_of_rejected`, descendants of a rejected transaction are not sent and
@@ -156,18 +161,20 @@ Common fields: `t_ms`, `event`, and for transaction events `tx` (symbolic name) 
 
 | `event` | Extra fields |
 |---|---|
-| `start` | `utc`, `tip_slot`, `connections`, `manifest_run_id`, `ir_hash` |
-| `connect` / `disconnect` | `conn`, `reason` (on disconnect) |
-| `sent` | `conn`, `at_ms` (scheduled offset), `attempt` |
-| `accepted` | `conn`, `reply_ms` |
-| `rejected` | `conn`, `reply_ms`, `reason` (classified), `reason_cbor` (hex) |
+| `start` | `utc`, `tip_slot`, `connections`; for `replay` also `start_slot`, `late_slots` (how far the tip was past it), `experiment`, `run_id`, `ir_hash`, `sends` |
+| `connect` | `conn` |
+| `connect_failed` | `conn`, `reason`, `retry_in_ms` |
+| `disconnect` | `conn`, `reason`; when a submission was waiting, also the transaction and `waited_ms` |
+| `sent` | `conn`, `at_ms` (scheduled offset; null for a retry or resend), `attempt` |
+| `accepted` | `conn`, `reply_ms`; or `resolved_by: "mempool"` when the observer found an unknown transaction there |
+| `rejected` | `conn`, `reply_ms`, `attempt`, `reason` (classified), `missing`, `retry` (whether it will be retried), `duplicate` (another copy was already accepted or is in flight, so the status stays), `reason_cbor` (hex) |
 | `timeout` | `conn`, `waited_ms` |
-| `retry` | `missing` (inputs) |
+| `resend` | `conn` (an unknown transaction found neither in the mempool nor on chain) |
 | `skipped` | `rejected_ancestor` |
 | `on_chain` | `tip_slot` |
-| `mempool` | `capacity_bytes`, `size_bytes`, `txs` |
-| `outcome` | `outcome`, `causes` |
-| `end` | counts per outcome |
+| `mempool` | `conn`, `tip_slot` (during the run), `capacity_bytes`, `size_bytes`, `txs` |
+| `outcome` | `outcome`, `causes`, `at_ms`, `first_sent_ms`, `last_sent_ms`, `reply_ms`, `attempts`, `on_chain_slot`, `reason`, `reason_cbor` |
+| `end` | `outcomes`: count per outcome |
 
 `reason` is `all_inputs_spent`, `bad_inputs` (with `missing`, the inputs named) or
 `other`; `reason_cbor` is always the node's full reply.

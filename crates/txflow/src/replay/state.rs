@@ -178,6 +178,11 @@ pub struct TxState {
     pub retry_since_ms: Option<i64>,
     /// Polls that found an unknown transaction neither in the mempool nor on chain.
     pub absent_polls: u32,
+    /// The node accepted it at least once (a later send of the same
+    /// transaction is rejected as a duplicate and must not undo that).
+    pub accepted: bool,
+    /// Submissions of it awaiting the node's reply, on any connection.
+    pub in_flight: u32,
 }
 
 impl TxState {
@@ -194,6 +199,8 @@ impl TxState {
             on_chain_slot: None,
             retry_since_ms: None,
             absent_polls: 0,
+            accepted: false,
+            in_flight: 0,
         }
     }
 
@@ -214,6 +221,20 @@ impl TxState {
                     | Status::Retrying
                     | Status::Unknown
             )
+    }
+
+    /// The status a failed submission (rejected, timed out, disconnected)
+    /// leaves when another submission of the same transaction already settles
+    /// it: `Accepted` once the node accepted any copy, `InFlight` while
+    /// another copy awaits its reply. `None`: the failure decides.
+    pub fn kept_after_failure(&self) -> Option<Status> {
+        if self.accepted {
+            Some(Status::Accepted)
+        } else if self.in_flight > 0 {
+            Some(Status::InFlight)
+        } else {
+            None
+        }
     }
 
     /// Replay still has work to do for it (a submission ahead).
@@ -405,6 +426,17 @@ mod tests {
         let outside = Reason::BadInputs(vec![TxIn([9; 32], 0)]);
         assert!(!retry_worthwhile(&g, &s, 2, &outside));
         assert!(!retry_worthwhile(&g, &s, 2, &Reason::Other));
+    }
+
+    #[test]
+    fn a_duplicate_failure_keeps_an_earlier_acceptance() {
+        let mut st = TxState::new();
+        assert_eq!(st.kept_after_failure(), None);
+        st.in_flight = 1;
+        assert_eq!(st.kept_after_failure(), Some(Status::InFlight));
+        st.in_flight = 0;
+        st.accepted = true;
+        assert_eq!(st.kept_after_failure(), Some(Status::Accepted));
     }
 
     #[test]

@@ -256,7 +256,9 @@ async fn submitter(
                 s.queues[id] = s.queues[id].saturating_sub(1);
                 continue;
             }
-            if ctx.opts.skip_descendants_of_rejected {
+            // A transaction the node already accepted is never skipped: its
+            // ancestors were valid then.
+            if ctx.opts.skip_descendants_of_rejected && !s.states[ix].accepted {
                 if let Some(a) = state::rejected_ancestor(&ctx.graph, &s.states, ix) {
                     s.states[ix].status = Status::Skipped(a);
                     let fields = with(
@@ -282,6 +284,7 @@ async fn submitter(
             let st = &mut s.states[ix];
             st.status = Status::InFlight;
             st.attempts += 1;
+            st.in_flight += 1;
             st.conn = Some(id);
             st.first_sent_ms = st.first_sent_ms.or(now);
             st.last_sent_ms = now;
@@ -308,10 +311,16 @@ async fn submitter(
             // connection blocked on a full mempool gets no new work.
             s.queues[id] = s.queues[id].saturating_sub(1);
             s.states[ix].reply_ms = Some(reply_ms);
+            s.states[ix].in_flight = s.states[ix].in_flight.saturating_sub(1);
+            // Another copy of this transaction (a repeated send) already
+            // accepted, or still awaiting its reply, settles it: a duplicate's
+            // failure is logged but does not change its status.
+            let kept = s.states[ix].kept_after_failure();
             let base = tx_fields(&ctx.graph, ix);
             match reply {
                 Ok(Ok(Verdict::Accepted)) => {
                     s.states[ix].status = Status::Accepted;
+                    s.states[ix].accepted = true;
                     s.emit(
                         "accepted",
                         with(base, json!({ "conn": id, "reply_ms": reply_ms })),
@@ -321,6 +330,7 @@ async fn submitter(
                     let reason = classify(&raw);
                     let now = s.log.now_ms().unwrap_or(0);
                     let retry = match ctx.opts.retry_missing_inputs {
+                        Some(_) if kept.is_some() => false,
                         Some(limit) if reason != Reason::Other => {
                             let since = *s.states[ix].retry_since_ms.get_or_insert(now);
                             now - since <= limit.as_millis() as i64
@@ -343,11 +353,14 @@ async fn submitter(
                                 "reason": reason.as_str(),
                                 "missing": missing,
                                 "retry": retry,
+                                "duplicate": kept.is_some(),
                                 "reason_cbor": hex::encode(&raw),
                             }),
                         ),
                     );
-                    if retry {
+                    if let Some(status) = kept {
+                        s.states[ix].status = status;
+                    } else if retry {
                         s.states[ix].status = Status::Retrying;
                         let ctx2 = ctx.clone();
                         tokio::spawn(async move {
@@ -363,7 +376,7 @@ async fn submitter(
                     }
                 }
                 Ok(Err(e)) => {
-                    s.states[ix].status = Status::Unknown;
+                    s.states[ix].status = kept.unwrap_or(Status::Unknown);
                     s.emit(
                         "disconnect",
                         with(
@@ -374,7 +387,7 @@ async fn submitter(
                     broken = true;
                 }
                 Err(_) => {
-                    s.states[ix].status = Status::Unknown;
+                    s.states[ix].status = kept.unwrap_or(Status::Unknown);
                     s.emit(
                         "timeout",
                         with(base, json!({ "conn": id, "waited_ms": reply_ms })),
@@ -448,6 +461,7 @@ async fn poll_once(ctx: &Ctx, conn: &mut Conn, observer_id: usize) -> Result<(),
         }
         if in_mempool {
             s.states[ix].status = Status::Accepted;
+            s.states[ix].accepted = true;
             let fields = with(
                 tx_fields(&ctx.graph, ix),
                 json!({ "resolved_by": "mempool" }),
@@ -828,7 +842,9 @@ pub async fn replay(
                 .find(|&&ix| s.states[ix].on_chain_slot.is_none())
             {
                 return Err(format!(
-                    "funding transaction `{}` is not on chain; run `txflow fund` first",
+                    "funding transaction `{}` is not on chain (none of its outputs, or of \
+                     later funding transactions, is unspent); run `txflow fund` first, or \
+                     materialise again if this run already spent its funding",
                     graph.txs[missing].name
                 ));
             }
@@ -843,6 +859,15 @@ pub async fn replay(
         let start_slot = run.manifest.slots.and_then(|s| s.start);
         let slot = wait_for_start(&mut obs, start_slot).await?;
         let t0 = Instant::now();
+        // The tip was already past the start: windows counted from the start
+        // have that much less room (or none).
+        let late_slots = start_slot.map(|start| slot.saturating_sub(start));
+        if let Some(late) = late_slots.filter(|&l| l > 0) {
+            eprintln!(
+                "txflow: the tip (slot {slot}) is {late} slots past the manifest's start slot; \
+                 validity windows that count from the start have that much less room"
+            );
+        }
         {
             let mut s = lock(&sh);
             s.log.start(t0).map_err(|e| e.to_string())?;
@@ -852,6 +877,7 @@ pub async fn replay(
                     "utc": utc_now(),
                     "tip_slot": slot,
                     "start_slot": start_slot,
+                    "late_slots": late_slots,
                     "connections": opts.connections,
                     "experiment": run.manifest.experiment,
                     "run_id": run.manifest.run_id,
@@ -904,7 +930,10 @@ pub async fn replay(
             st.released = released;
             st.at_ms = st.at_ms.or(Some(at_ms));
             st.conn = Some(conn);
-            st.status = Status::Queued;
+            // A copy already awaiting its reply keeps the tx in flight.
+            if st.in_flight == 0 {
+                st.status = Status::Queued;
+            }
             enqueue(
                 &ctx,
                 &mut s,
