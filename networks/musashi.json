@@ -3,7 +3,7 @@
   "name": "Musashi",
   "protocol": "Ouroboros Leios",
   "magic": 164,
-  "description": "The Leios test network. Relays named after their AWS regions' cities: Frankfurt, N. Virginia and Tokyo (a temporary relay can carry `until`, when it leaves the site; Oregon, Sydney, São Paulo and Mumbai left on 2026-10-30, when their nodes stopped answering); the earlier ids europe, americas and asia still work in specs. Nodes listen for node-to-node on 3010 and serve node-to-client only on their local socket, reached over SSH. Both are open to allow-listed addresses only. Hosts are a snapshot of 2026-10-19 and change when an instance is stopped. `slots` is the Shelley genesis of the 2026w42 roll (systemStart 2026-10-18T00:00:00Z, one-second slots; `horizon` is 3k/f with k 108 and f 0.05) and changes when the network is rolled again.",
+  "description": "The Leios test network. Relays named after their AWS regions' cities: Frankfurt, N. Virginia and Tokyo (a temporary relay can carry `until`, when it leaves the site; Oregon, Sydney, São Paulo and Mumbai left on 2026-10-30, when their nodes stopped answering); the earlier ids europe, americas and asia still work in specs. Nodes listen for node-to-node on 3010 and serve node-to-client only on their local socket, reached over SSH. Both are open to allow-listed addresses only. The hosts here are placeholders (`.invalid`): the relays' real addresses stay out of this repository and are given to the gateway when it is set up, in `networks/musashi.local.json` (see docs/bridge.md). `slots` is the Shelley genesis of the 2026w42 roll (systemStart 2026-10-18T00:00:00Z, one-second slots; `horizon` is 3k/f with k 108 and f 0.05) and changes when the network is rolled again.",
   "relays": [
     {
       "id": "frankfurt",
@@ -11,7 +11,7 @@
       "aliases": [
         "europe"
       ],
-      "host": "3.76.215.63",
+      "host": "frankfurt.musashi.invalid",
       "via": [
         "n2c",
         "n2n"
@@ -24,7 +24,7 @@
       "aliases": [
         "americas"
       ],
-      "host": "54.146.145.110",
+      "host": "virginia.musashi.invalid",
       "via": [
         "n2c",
         "n2n"
@@ -37,7 +37,7 @@
       "aliases": [
         "asia"
       ],
-      "host": "54.168.146.197",
+      "host": "tokyo.musashi.invalid",
       "via": [
         "n2c",
         "n2n"

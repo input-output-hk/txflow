@@ -11,10 +11,15 @@
 # this host's address. Run it again after the network file's hosts change
 # (a relay relaunched) or to update the bridge; it keeps the key.
 #
+# The committed network file has placeholder hosts. Put a copy with the
+# relays' real addresses in networks/<network>.local.json (git ignores it) or
+# point NETWORK_FILE at one; setup refuses a file whose hosts end in .invalid.
+#
 # Environment: CARDANO_CLI (Linux build from the relays' Leios release; found
 # on PATH), NODE (Node.js 22+, found on PATH), CLOUDFLARED (found on PATH),
-# NETWORK (musashi), REMOTE_USER (txflow), REMOTE_SOCKET
-# (/run/musashi/node.socket), TUNNEL_TOKEN_FILE (the tunnel's token).
+# NETWORK (musashi), NETWORK_FILE (networks/<network>.local.json),
+# REMOTE_USER (txflow), REMOTE_SOCKET (/run/musashi/node.socket),
+# TUNNEL_TOKEN_FILE (the tunnel's token).
 set -eu
 
 NETWORK="${NETWORK:-musashi}"
@@ -26,10 +31,17 @@ CLOUDFLARED="${CLOUDFLARED:-$(command -v cloudflared || true)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$HERE/../.."
 SOCKET_DIR=/run/txflow
+NETWORK_FILE="${NETWORK_FILE:-$REPO/networks/$NETWORK.local.json}"
 
 [ -n "$NODE" ] || { echo "node (Node.js 22 or newer) is not on PATH; set NODE" >&2; exit 1; }
 [ -n "$CARDANO_CLI" ] || { echo "cardano-cli is not on PATH; set CARDANO_CLI" >&2; exit 1; }
 [ -n "$CLOUDFLARED" ] || { echo "cloudflared is not on PATH; set CLOUDFLARED" >&2; exit 1; }
+[ -f "$NETWORK_FILE" ] || { echo "$NETWORK_FILE is missing: copy networks/$NETWORK.json there with the relays' real hosts, or set NETWORK_FILE" >&2; exit 1; }
+"$NODE" -e '
+  const net = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const bad = net.relays.filter((r) => r.host.endsWith(".invalid")).map((r) => r.id);
+  if (bad.length) { console.error(`${process.argv[1]}: placeholder host for ${bad.join(", ")}; give the real addresses`); process.exit(1); }
+' "$NETWORK_FILE"
 : "${TUNNEL_TOKEN_FILE:?set TUNNEL_TOKEN_FILE to the tunnel token's file}"
 
 TOKEN="$(cat)"
@@ -47,14 +59,14 @@ systemd-tmpfiles --create /etc/tmpfiles.d/txflow.conf
 # The bridge and the network file it reads.
 install -d -m 755 /opt/txflow/scripts /opt/txflow/networks
 install -m 644 "$REPO/scripts/relay-bridge.mjs" /opt/txflow/scripts/
-install -m 644 "$REPO/networks/$NETWORK.json" /opt/txflow/networks/
+install -m 644 "$NETWORK_FILE" "/opt/txflow/networks/$NETWORK.json"
 
 # One env file per relay, from the network file: the only place hosts live.
 install -d -m 755 /etc/txflow /etc/txflow/relays
 RELAYS="$("$NODE" -e '
   const net = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   for (const r of net.relays) console.log(`${r.id} ${r.host}`);
-' "$REPO/networks/$NETWORK.json")"
+' "$NETWORK_FILE")"
 rm -f /etc/txflow/relays/*.env
 echo "$RELAYS" | while read -r id host; do
   printf 'HOST=%s\nNETWORK=%s\nSOCKET_DIR=%s\nREMOTE_USER=%s\nREMOTE_SOCKET=%s\n' \

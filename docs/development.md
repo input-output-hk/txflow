@@ -68,7 +68,8 @@ key. On Musashi the node's socket and n2n port are open to allow-listed
 addresses only.
 
 ```sh
-# For each relay in networks/musashi.json, forward its node socket:
+# For each relay in networks/musashi.json, forward its node socket (the file's
+# hosts are placeholders; use the relay's real address):
 ssh -fN -o ExitOnForwardFailure=yes -L /tmp/musashi-frankfurt.socket:/run/musashi/node.socket <user>@<frankfurt host>
 CARDANO_CLI=/path/to/cardano-cli npm run bridge     # http://127.0.0.1:8164
 curl -s 'http://127.0.0.1:8164/tip?relay=frankfurt'

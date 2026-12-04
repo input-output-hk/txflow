@@ -25,9 +25,11 @@ The bridge runs in one of two places:
   (`deploy/relay/txflow-bridge.nix` for NixOS, `install.sh` elsewhere).
 - **On a gateway** (`deploy/gateway/`): one always-on Linux host forwards each
   relay's node socket over SSH and serves them all, through one tunnel. The relays need only a user for the gateway's key and 22 open
-  to its address. The forwards follow the hosts in `networks/musashi.json`, so
-  a relay that relaunches with a new IP needs that file updated and
-  `setup.sh` run again, unless the relays get fixed addresses.
+  to its address. The committed `networks/musashi.json` has placeholder
+  hosts, so the gateway reads the real ones from `networks/musashi.local.json`
+  (ignored by git; or set `NETWORK_FILE`). The forwards follow that file, so a
+  relay that relaunches with a new IP needs it updated and `setup.sh` run
+  again, unless the relays get fixed addresses.
 
 The bridge never sees a key: it receives signed transactions. It answers only
 with the bearer token, and listens on 127.0.0.1 only.
