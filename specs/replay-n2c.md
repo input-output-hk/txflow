@@ -73,6 +73,10 @@ A node serves many clients; replay must not be the one that overwhelms it.
   and a failed connect or handshake is retried with exponential backoff (1 s doubling
   to 30 s). A connection that fails later is reopened the same way. No burst of
   connects, ever.
+- **Giving up.** When connecting has kept failing for `--give-up-after` (default
+  10 min), the node is taken to be gone: no further sends are released, observation
+  stops, every transaction still pending gets its outcome as it stands, the results are
+  written, and `replay` exits with an error (`fund` fails at once).
 - Measured on Musashi (2026-11-24, Leios prototype `rc-2026w45`): one submission round
   trip is 39 ms; 1 connection sustains 25 tx/s, 4 sustain 100 tx/s, 8 sustain 181 tx/s.
   Through an SSH socket forward, a burst of new connections while the mempool was full
@@ -164,6 +168,7 @@ Common fields: `t_ms`, `event`, and for transaction events `tx` (symbolic name) 
 | `start` | `utc`, `tip_slot`, `connections`; for `replay` also `start_slot`, `late_slots` (how far the tip was past it), `experiment`, `run_id`, `ir_hash`, `sends` |
 | `connect` | `conn` |
 | `connect_failed` | `conn`, `reason`, `retry_in_ms` |
+| `gave_up` | `conn`, `reason` (connecting failed for `--give-up-after`; the run ends) |
 | `disconnect` | `conn`, `reason`; when a submission was waiting, also the transaction and `waited_ms` |
 | `sent` | `conn`, `at_ms` (scheduled offset; null for a retry or resend), `attempt` |
 | `accepted` | `conn`, `reply_ms`; or `resolved_by: "mempool"` when the observer found an unknown transaction there |

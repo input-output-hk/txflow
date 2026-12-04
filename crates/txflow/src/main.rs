@@ -111,6 +111,9 @@ enum Command {
         /// Refuse to start above this mempool fill (0 to 1).
         #[arg(long, default_value_t = 0.9)]
         max_mempool_fill: f64,
+        /// Give up when connecting to the node has kept failing this long.
+        #[arg(long, default_value = "10m")]
+        give_up_after: String,
         #[arg(long)]
         allow_full_mempool: bool,
     },
@@ -161,6 +164,9 @@ enum Command {
         /// Refuse to start above this mempool fill (0 to 1).
         #[arg(long, default_value_t = 0.9)]
         max_mempool_fill: f64,
+        /// Give up when connecting to the node has kept failing this long.
+        #[arg(long, default_value = "10m")]
+        give_up_after: String,
         #[arg(long)]
         allow_full_mempool: bool,
     },
@@ -324,6 +330,7 @@ fn run(cli: Cli) -> Result<()> {
             reply_timeout,
             poll,
             max_mempool_fill,
+            give_up_after,
             allow_full_mempool,
         } => {
             let (_, _, run) = load_run(&spec, &manifest, &context)?;
@@ -335,6 +342,7 @@ fn run(cli: Cli) -> Result<()> {
                 retry_every: std::time::Duration::from_secs(10),
                 poll: duration_arg("poll", &poll)?,
                 observe_for: std::time::Duration::ZERO,
+                give_up_after: duration_arg("give-up-after", &give_up_after)?,
                 max_mempool_fill,
                 allow_full_mempool,
                 skip_descendants_of_rejected: false,
@@ -362,6 +370,7 @@ fn run(cli: Cli) -> Result<()> {
             poll,
             observe_for,
             max_mempool_fill,
+            give_up_after,
             allow_full_mempool,
         } => {
             let (spec_doc, ir, run) = load_run(&spec, &manifest, &context)?;
@@ -412,6 +421,7 @@ fn run(cli: Cli) -> Result<()> {
                 retry_every: duration_arg("retry-every", &retry_every)?,
                 poll: duration_arg("poll", &poll)?,
                 observe_for,
+                give_up_after: duration_arg("give-up-after", &give_up_after)?,
                 max_mempool_fill,
                 allow_full_mempool,
                 skip_descendants_of_rejected: options
@@ -429,7 +439,10 @@ fn run(cli: Cli) -> Result<()> {
                 })?;
             }
             summarize(&report);
-            Ok(())
+            match report.gave_up {
+                Some(why) => Err(Error::Replay(why)),
+                None => Ok(()),
+            }
         }
         Command::Mempool {
             socket,

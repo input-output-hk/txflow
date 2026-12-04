@@ -55,6 +55,8 @@ pub struct Options {
     pub poll: Duration,
     /// Watch for inclusion this long after the last submission.
     pub observe_for: Duration,
+    /// Give up when connecting to the node has failed this long.
+    pub give_up_after: Duration,
     pub max_mempool_fill: f64,
     pub allow_full_mempool: bool,
     /// Schedule option `skip_descendants_of_rejected`.
@@ -155,26 +157,42 @@ fn with(mut base: serde_json::Map<String, Value>, extra: Value) -> Value {
 }
 
 /// Opens connections one at a time, at least `CONNECT_SPACING` apart, and
-/// retries failures with exponential backoff.
+/// retries failures with exponential backoff, for at most `give_up_after`:
+/// then the node is taken to be gone and the run ends ([`Gate::gave_up`]).
 struct Gate {
     socket: PathBuf,
     magic: u64,
+    give_up_after: Duration,
     last: tokio::sync::Mutex<Option<Instant>>,
+    /// Why connecting was given up, once it was.
+    dead: watch::Sender<Option<String>>,
 }
 
 impl Gate {
-    fn new(socket: PathBuf, magic: u64) -> Gate {
+    fn new(socket: PathBuf, magic: u64, give_up_after: Duration) -> Gate {
         Gate {
             socket,
             magic,
+            give_up_after,
             last: tokio::sync::Mutex::new(None),
+            dead: watch::Sender::new(None),
         }
     }
 
-    /// A connection, however long it takes; `None` once `stop` is set.
+    /// Why connecting was given up, if it was.
+    fn gave_up(&self) -> Option<String> {
+        self.dead.borrow().clone()
+    }
+
+    /// A connection; `None` once `stop` is set, or once connecting has failed
+    /// for `give_up_after` (then [`Gate::gave_up`] says why).
     async fn open(&self, conn: usize, sh: &Sh, stop: &mut watch::Receiver<bool>) -> Option<Conn> {
         let mut backoff = BACKOFF_FIRST;
+        let since = Instant::now();
         loop {
+            if self.gave_up().is_some() {
+                return None;
+            }
             if *stop.borrow() {
                 return None;
             }
@@ -193,6 +211,15 @@ impl Gate {
                     return Some(c);
                 }
                 Err(reason) => {
+                    if since.elapsed() >= self.give_up_after {
+                        let why = format!(
+                            "could not connect to the node for {} s (last: {reason}); giving up",
+                            since.elapsed().as_secs()
+                        );
+                        lock(sh).emit("gave_up", json!({ "conn": conn, "reason": why }));
+                        self.dead.send_replace(Some(why));
+                        return None;
+                    }
                     lock(sh).emit(
                         "connect_failed",
                         json!({ "conn": conn, "reason": reason, "retry_in_ms": backoff.as_millis() as u64 }),
@@ -584,6 +611,8 @@ async fn wait_for_start(conn: &mut Conn, start: Option<u64>) -> Result<u64, Erro
 pub struct Report {
     pub counts: std::collections::BTreeMap<String, usize>,
     pub results: Vec<Value>,
+    /// Set when the run ended early because the node could not be reached.
+    pub gave_up: Option<String>,
 }
 
 fn report(graph: &Graph, s: &mut Shared, which: impl Fn(usize) -> bool) -> Report {
@@ -640,12 +669,16 @@ pub async fn fund(
         released: 0,
         log,
     }));
-    let gate = Gate::new(opts.socket.clone(), run.manifest.network_magic.into());
+    let gate = Gate::new(
+        opts.socket.clone(),
+        run.manifest.network_magic.into(),
+        opts.give_up_after,
+    );
     let (_stop_tx, mut stop) = watch::channel(false);
     let mut conn = gate
         .open(0, &sh, &mut stop)
         .await
-        .ok_or("could not connect")?;
+        .ok_or_else(|| gate.gave_up().unwrap_or_else(|| "could not connect".into()))?;
     let result = fund_on(&mut conn, &graph, &sh, &opts, run.era, &funding, timeout).await;
     conn.close().await;
     let mut s = lock(&sh);
@@ -820,13 +853,15 @@ pub async fn replay(
         let gate = Arc::new(Gate::new(
             opts.socket.clone(),
             run.manifest.network_magic.into(),
+            opts.give_up_after,
         ));
+        let mut dead = gate.dead.subscribe();
         let (stop_tx, mut stop) = watch::channel(false);
         let observer_id = opts.connections;
         let mut obs = gate
             .open(observer_id, &sh, &mut stop)
             .await
-            .ok_or("could not connect")?;
+            .ok_or_else(|| gate.gave_up().unwrap_or_else(|| "could not connect".into()))?;
 
         // FR-016: funding must be on chain. A funding transaction counts once
         // any of its outputs is seen, or a later one in its chain is.
@@ -855,6 +890,9 @@ pub async fn replay(
         let mut conns = Vec::with_capacity(opts.connections);
         for id in 0..opts.connections {
             conns.push(gate.open(id, &sh, &mut stop).await);
+        }
+        if let Some(why) = gate.gave_up() {
+            return Err(why);
         }
         let start_slot = run.manifest.slots.and_then(|s| s.start);
         let slot = wait_for_start(&mut obs, start_slot).await?;
@@ -897,7 +935,7 @@ pub async fn replay(
         let ctx = Arc::new(Ctx {
             graph: graph.clone(),
             sh: sh.clone(),
-            gate,
+            gate: gate.clone(),
             senders,
             opts: opts.clone(),
             era: run.era,
@@ -921,7 +959,10 @@ pub async fn replay(
 
         // Release each send at its time.
         for &(ix, at_ms) in &sends {
-            tokio::time::sleep_until(t0 + Duration::from_millis(at_ms)).await;
+            tokio::select! {
+                _ = tokio::time::sleep_until(t0 + Duration::from_millis(at_ms)) => {}
+                _ = dead.changed() => break,
+            }
             let mut s = lock(&sh);
             s.released += 1;
             let released = s.released;
@@ -957,6 +998,10 @@ pub async fn replay(
                 .iter()
                 .any(|st| st.on_chain_slot.is_none() && st.status == Status::Accepted);
             drop(s);
+            // The node is gone: what is still pending stays unresolved.
+            if gate.gave_up().is_some() {
+                break;
+            }
             if busy {
                 last_busy = Instant::now();
                 continue;
@@ -971,7 +1016,9 @@ pub async fn replay(
         }
         let mut s = lock(&sh);
         let released: Vec<bool> = s.states.iter().map(|st| st.released > 0).collect();
-        Ok(report(&graph, &mut s, |ix| released[ix]))
+        let mut rep = report(&graph, &mut s, |ix| released[ix]);
+        rep.gave_up = gate.gave_up();
+        Ok(rep)
     }
     .await;
     if let Err(e) = lock(&sh).log.finish() {
@@ -1015,6 +1062,22 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_node_that_cannot_be_reached_is_given_up() {
+        let sh: Sh = Arc::new(Mutex::new(Shared {
+            states: Vec::new(),
+            queues: Vec::new(),
+            released: 0,
+            log: EventLog::new(Box::new(std::io::sink())),
+        }));
+        let gate = Gate::new("/nonexistent/node.socket".into(), 164, Duration::ZERO);
+        let (_stop_tx, mut stop) = watch::channel(false);
+        assert!(gate.open(0, &sh, &mut stop).await.is_none());
+        assert!(gate.gave_up().unwrap().contains("giving up"));
+        // Every later open gives up at once.
+        assert!(gate.open(1, &sh, &mut stop).await.is_none());
+    }
 
     #[test]
     fn civil_dates() {
