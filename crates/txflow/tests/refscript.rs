@@ -373,7 +373,7 @@ fn reading_assets_where_the_network_charges_for_them_is_refused() {
     assert_eq!(free.run_id, zero.run_id);
     ctx.pparams.ref_inputs_cost_per_multi_asset_policy = Some(1_000);
     let e = build(&yaml, &ctx).expect_err("refused").to_string();
-    assert!(e.contains("refInputsCostPerMultiAssetPolicy"), "{e}");
+    assert!(e.contains("refInputsCostPerMultiAssetByte"), "{e}");
     // Conway has no such charge, whatever the context says.
     ctx.era = "conway".to_string();
     build(&yaml, &ctx).expect("Conway ignores the parameter");
