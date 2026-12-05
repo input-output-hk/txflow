@@ -1,6 +1,6 @@
 //! Chain-context loading, including `cardano-cli` file formats.
 
-use txflow::context::{ChainContext, NetworkName};
+use txflow::context::{ChainContext, NetworkName, ProtocolParams};
 
 #[test]
 fn reads_cardano_cli_protocol_parameters_and_skey() {
@@ -159,4 +159,21 @@ fn parse_errors_name_the_file() {
     std::fs::remove_dir_all(&dir).ok();
     let err = result.expect_err("incomplete pparams").to_string();
     assert!(err.contains("pp.json"), "{err}");
+}
+
+#[test]
+fn reads_the_reference_input_asset_charge_under_either_name() {
+    // The Leios prototype's node prints `refInputsCostPerMultiAssetByte` (from
+    // rc-2026w49); earlier releases printed `refInputsCostPerMultiAssetPolicy`.
+    for name in [
+        "refInputsCostPerMultiAssetByte",
+        "refInputsCostPerMultiAssetPolicy",
+    ] {
+        let json = format!(
+            r#"{{ "txFeePerByte": 44, "txFeeFixed": 155381, "maxTxSize": 16384,
+                 "utxoCostPerByte": 4310, "{name}": 7 }}"#
+        );
+        let pp: ProtocolParams = serde_json::from_str(&json).expect(name);
+        assert_eq!(pp.ref_inputs_cost_per_multi_asset_policy, Some(7), "{name}");
+    }
 }

@@ -229,7 +229,8 @@ own scripts are larger than `maxTxSize`. `check`, which knows no protocol parame
 Conway's, and about a transaction whose scripts, with its input, change, signature and
 metadata, would not fit in a 16 384-byte transaction (`maxTxSize` on mainnet and
 Musashi). Dijkstra may also charge for
-native assets in reference inputs (`refInputsCostPerMultiAssetPolicy`), which txflow
+native assets in reference inputs (`refInputsCostPerMultiAssetByte`, earlier
+`refInputsCostPerMultiAssetPolicy`; either name is read), which txflow
 does not build: on Dijkstra a run that reads an output holding assets is refused
 when the context gives that parameter above 0. Materialise needs, and
 records, `minFeeRefScriptCostPerByte` in the protocol parameters only when some

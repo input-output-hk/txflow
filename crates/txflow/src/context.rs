@@ -170,12 +170,17 @@ pub struct ProtocolParams {
         skip_serializing_if = "Option::is_none"
     )]
     pub max_ref_script_size_per_tx: Option<u64>,
-    /// Lovelace per multi-asset policy in a tx's reference inputs (Dijkstra).
-    /// txflow does not charge it, so a run with a reference input that holds
-    /// native assets is refused when it is not 0.
+    /// Dijkstra's charge for the native assets in a tx's reference inputs:
+    /// lovelace per byte of their multi-asset encoding
+    /// (`refInputsCostPerMultiAssetByte`, as the Leios prototype's node prints
+    /// it), or per policy under its earlier name
+    /// `refInputsCostPerMultiAssetPolicy`. txflow does not charge it, so a run
+    /// with a reference input that holds native assets is refused when it is
+    /// not 0.
     #[serde(
         default,
         alias = "refInputsCostPerMultiAssetPolicy",
+        alias = "refInputsCostPerMultiAssetByte",
         skip_serializing_if = "Option::is_none"
     )]
     pub ref_inputs_cost_per_multi_asset_policy: Option<u64>,

@@ -564,7 +564,7 @@ pub fn materialise(
     if reads_assets && charged {
         return Err(Error::Materialise(
             "a reference input holds native assets, which this network may charge for \
-             (refInputsCostPerMultiAssetPolicy is not 0); txflow does not build that \
+             (refInputsCostPerMultiAssetByte is not 0); txflow does not build that \
              charge yet"
                 .to_string(),
         ));
